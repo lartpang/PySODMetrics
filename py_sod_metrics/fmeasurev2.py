@@ -127,8 +127,8 @@ class OverallAccuracyHandler(_BaseHandler):
 class KappaHandler(_BaseHandler):
     """Kappa Accuracy.
 
-    kappa = kappa = (oa - p_) / (1 - p_)
-    p_ = [(tp + fp)(tp + fn) + (tn + fn)(tn + tp)] / (tp + fp + tn + fn)^2
+    kappa = (oa - p_) / (1 - p_)
+    p_ = [(tp + fp)(tp + fn) + (tn + fn)(tn + fp)] / (tp + fp + tn + fn)^2
     """
 
     def __init__(
@@ -161,7 +161,7 @@ class KappaHandler(_BaseHandler):
         """Calculate Kappa coefficient from confusion matrix components."""
         oa = self.oa(tp, fp, tn, fn)
         hpy_p = self.divide(
-            (tp + fp) * (tp + fn) + (tn + fn) * (tn + tp),
+            (tp + fp) * (tp + fn) + (tn + fn) * (tn + fp),
             (tp + fp + tn + fn) ** 2,
         )
         return self.divide(oa - hpy_p, 1 - hpy_p)

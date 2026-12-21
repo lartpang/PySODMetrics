@@ -42,6 +42,20 @@ def reduce_dynamic_results_for_auc(ys: list, xs: list):  # Nx[T'x256] -> Nx[T'] 
     return np.asarray(auc_results).mean()
 
 
+class KappaTestCase(unittest.TestCase):
+    def test_kappa_asymmetric_masks(self):
+        # Four of six pixels agree. The ground truth has three positives, so chance agreement is 1/2.
+        gt = np.array([[1, 1, 1], [0, 0, 0]], dtype=bool)
+        pred = np.array([[1, 1, 1], [1, 1, 0]], dtype=float)
+        handler = py_sod_metrics.KappaHandler(with_dynamic=True, with_adaptive=False, with_binary=True)
+        metric = py_sod_metrics.FmeasureV2({"kappa": handler})
+        metric.step(pred, gt, normalize=False)
+        results = metric.get_results()["kappa"]
+        self.assertAlmostEqual(results["binary"], 1 / 3)
+        np.testing.assert_allclose(results["dynamic"][:-1], 1 / 3)
+        self.assertEqual(results["dynamic"][-1], 0)
+
+
 class CheckMetricTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -290,6 +304,7 @@ class CheckMetricTestCase(unittest.TestCase):
         for fix_version in [
             "v1_7_0",  # MSIoU: exact edge pixel counting (float16 -> float64), consistent across platforms
             "v1_7_1",  # MSIoU: average over thresholds 0 through 255
+            "kappa_fix",  # Cohen's kappa: use the ground-truth background count
         ]:
             if not all([k in cls.default_results for k in default_results[fix_version].keys()]):
                 raise ValueError(f"A fix version ({fix_version}) should only override existing keys.")
