@@ -320,5 +320,19 @@
     },
     "v1_7_1": {
         "meanmsiou": 0.8188602806465517
+    },
+    "v_1_7_2": {
+        "adpkappa": 0.5589270329335406,
+        "maxkappa": 0.5602915350122225,
+        "meankappa": 0.5455925934695689,
+        "overall_bikappa": 0.8317356717543306,
+        "sample_bikappa": 0.5520458567172661,
+        "si_overall_bikappa": 0.8573246225135104,
+        "si_overall_maxkappa": 0.5826795725200475,
+        "si_overall_meankappa": 0.5422629550135245,
+        "si_sample_adpkappa": 0.5332930255071178,
+        "si_sample_bikappa": 0.5117578439490146,
+        "si_sample_maxkappa": 0.545082533870807,
+        "si_sample_meankappa": 0.5048862431622242
     }
 }

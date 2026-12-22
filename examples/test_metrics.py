@@ -290,6 +290,7 @@ class CheckMetricTestCase(unittest.TestCase):
         for fix_version in [
             "v1_7_0",  # MSIoU: exact edge pixel counting (float16 -> float64), consistent across platforms
             "v1_7_1",  # MSIoU: average over thresholds 0 through 255
+            "v_1_7_2",  # Cohen's kappa: use the ground-truth background count
         ]:
             if not all([k in cls.default_results for k in default_results[fix_version].keys()]):
                 raise ValueError(f"A fix version ({fix_version}) should only override existing keys.")
