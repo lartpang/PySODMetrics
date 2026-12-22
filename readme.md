@@ -87,6 +87,7 @@ The core files are in the folder `py_sod_metrics`.
 ### Examples
 
 - [examples/test_metrics.py](./examples/test_metrics.py)
+- [examples/test_equivalence.py](./examples/test_equivalence.py): bitwise equivalence between the fast implementations and their references, to be run after changing the versions of OpenCV, SciPy or NumPy
 - [examples/metric_recorder.py](./examples/metric_recorder.py)
 
 ## Reference

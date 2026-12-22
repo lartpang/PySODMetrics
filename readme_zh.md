@@ -89,6 +89,7 @@
 ### 示例
 
 - [examples/test_metrics.py](./examples/test_metrics.py)
+- [examples/test_equivalence.py](./examples/test_equivalence.py)：加速实现与参考实现的逐位等价测试，升级 OpenCV、SciPy 或 NumPy 后应运行
 - [examples/metric_recorder.py](./examples/metric_recorder.py)
 
 ## 参考

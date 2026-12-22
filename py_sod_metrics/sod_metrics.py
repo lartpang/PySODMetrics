@@ -3,10 +3,16 @@ import warnings
 import cv2
 import numpy as np
 from scipy.ndimage import convolve
-from scipy.ndimage import distance_transform_edt as bwdist
 from skimage import measure, morphology
 
-from .utils import EPS, TYPE, approx_poly_dp, get_adaptive_threshold, validate_and_normalize_input
+from .utils import (
+    EPS,
+    TYPE,
+    approx_poly_dp,
+    get_adaptive_threshold,
+    get_fg_bg_histograms,
+    validate_and_normalize_input,
+)
 
 
 class Fmeasure:
@@ -90,9 +96,7 @@ class Fmeasure:
         """
         # 1. 获取预测结果在真值前背景区域中的直方图
         pred = (pred * 255).astype(np.uint8)
-        bins = np.linspace(0, 256, 257)
-        fg_hist, _ = np.histogram(pred[gt], bins=bins)  # 最后一个bin为[255, 256]
-        bg_hist, _ = np.histogram(pred[~gt], bins=bins)
+        fg_hist, bg_hist = get_fg_bg_histograms(pred, gt)
         # 2. 使用累积直方图（Cumulative Histogram）获得对应真值前背景中大于不同阈值的像素数量
         # 这里使用累加（cumsum）就是为了一次性得出 >=不同阈值 的像素数量, 这里仅计算了前景区域
         fg_w_thrs = np.cumsum(np.flip(fg_hist), axis=0)
@@ -489,9 +493,7 @@ class Emeasure:
         If only `pred` or `gt` is considered, another corresponding attribute location is replaced with '`_`'.
         """
         pred = (pred * 255).astype(np.uint8)
-        bins = np.linspace(0, 256, 257)
-        fg_fg_hist, _ = np.histogram(pred[gt], bins=bins)
-        fg_bg_hist, _ = np.histogram(pred[~gt], bins=bins)
+        fg_fg_hist, fg_bg_hist = get_fg_bg_histograms(pred, gt)
         fg_fg_numel_w_thrs = np.cumsum(np.flip(fg_fg_hist), axis=0)
         fg_bg_numel_w_thrs = np.cumsum(np.flip(fg_bg_hist), axis=0)
 
@@ -580,6 +582,24 @@ class WeightedFmeasure:
     ```
     """
 
+    # Group candidate offsets by squared Euclidean distance.
+    # The farthest corner of the 7x7 filter has squared distance 3**2 + 3**2 = 18.
+    # Sort by column and then row to match the observed tie-breaking order of SciPy's feature transform.
+    # Each key maps a squared distance to candidate (dy, dx) offsets.
+    _NEAREST_OFFSETS = {
+        1: np.array([(0, -1), (-1, 0), (1, 0), (0, 1)]),
+        2: np.array([(-1, -1), (1, -1), (-1, 1), (1, 1)]),
+        4: np.array([(0, -2), (-2, 0), (2, 0), (0, 2)]),
+        5: np.array([(-1, -2), (1, -2), (-2, -1), (2, -1), (-2, 1), (2, 1), (-1, 2), (1, 2)]),
+        8: np.array([(-2, -2), (2, -2), (-2, 2), (2, 2)]),
+        9: np.array([(0, -3), (-3, 0), (3, 0), (0, 3)]),
+        10: np.array([(-1, -3), (1, -3), (-3, -1), (3, -1), (-3, 1), (3, 1), (-1, 3), (1, 3)]),
+        13: np.array([(-2, -3), (2, -3), (-3, -2), (3, -2), (-3, 2), (3, 2), (-2, 3), (2, 3)]),
+        16: np.array([(0, -4), (-4, 0), (4, 0), (0, 4)]),
+        17: np.array([(-1, -4), (1, -4), (-4, -1), (4, -1), (-4, 1), (4, 1), (-1, 4), (1, 4)]),
+        18: np.array([(-3, -3), (3, -3), (-3, 3), (3, 3)]),
+    }
+
     def __init__(self, beta: float = 1):
         """Initialize Weighted F-measure evaluator.
 
@@ -620,46 +640,105 @@ class WeightedFmeasure:
         Returns:
             float: Weighted F-measure score based on weighted precision and recall.
         """
-        # [Dst,IDXT] = bwdist(dGT);
-        Dst, Idxt = bwdist(gt == 0, return_indices=True)
+        return self._cal_wfm_fused(pred, gt)
 
-        # %Pixel dependency
-        # E = abs(FG-dGT);
-        E = np.abs(pred - gt)
-        # Et = E;
-        # Et(~GT)=Et(IDXT(~GT)); %To deal correctly with the edges of the foreground region
-        Et = np.copy(E)
-        Et[gt == 0] = Et[Idxt[0][gt == 0], Idxt[1][gt == 0]]
+    @staticmethod
+    def _background_weights(dist: np.ndarray) -> np.ndarray:
+        """Compute float64 background weights from OpenCV's float32 distances."""
+        # At 270 pixels the correction is 2**-54, below half the float64 gap immediately below 2.
+        near = dist < 270
+        all_near = near.all()
+        if not all_near:
+            dist = dist[near]
+        # Rounding the squared distance recovers the integer pixel distance squared in this range.
+        dst = np.sqrt(np.rint(np.square(dist, dtype=np.float64)))
+        local_weights = 2 - np.exp(np.log(0.5) / 5 * dst)
+        if all_near:
+            return local_weights
+        weights = np.full(near.shape, 2.0, dtype=np.float64)
+        weights[near] = local_weights
+        return weights
 
-        # K = fspecial('gaussian',7,5);
-        # EA = imfilter(Et,K);
+    @staticmethod
+    def _copy_from_nearest_foreground(values: np.ndarray, gt: np.ndarray, dist: np.ndarray) -> np.ndarray:
+        """Copy `values` of the nearest foreground pixel to each background pixel with a squared distance <= 18 to the foreground.
+
+        Search the 9x9 window only at offsets matching the known squared distance.
+        Select the first foreground candidate in SciPy's observed tie-breaking order.
+        Leave background pixels with squared distances greater than 18 unchanged.
+
+        Args:
+            values (np.ndarray): 2D array to be copied.
+            gt (np.ndarray): boolean ground truth.
+            dist (np.ndarray): float32 distance to the foreground given by `cv2.distanceTransform(..., cv2.DIST_L2, cv2.DIST_MASK_PRECISE)`.
+
+        Returns:
+            np.ndarray: a copy of `values` updated on the band of background pixels around the foreground.
+        """
+        out = values.copy()
+        # The cutoff of 4.3 lies safely between sqrt(18) and sqrt(19) even after float32 rounding.
+        ys, xs = np.nonzero((dist > 0) & (dist < 4.3))
+        if ys.size == 0:
+            return out
+        # Round to recover the integer squared distance.
+        sq_band = np.rint(np.square(dist[ys, xs], dtype=np.float64))
+        padded_gt = np.pad(gt, 4)
+        for sq, offsets in WeightedFmeasure._NEAREST_OFFSETS.items():
+            sel = sq_band == sq
+            if not sel.any():
+                continue
+            y, x = ys[sel], xs[sel]
+            hits = padded_gt[y[:, None] + offsets[:, 0] + 4, x[:, None] + offsets[:, 1] + 4]
+            first = offsets[hits.argmax(axis=1)]  # Select the first matching offset.
+            out[y, x] = values[y + first[:, 0], x + first[:, 1]]
+        return out
+
+    def _cal_wfm_fused(self, pred: np.ndarray, gt: np.ndarray) -> float:
+        """Compute weighted F-measure separately for foreground and background pixels.
+
+        Background errors depend only on the prediction and the distance to the nearest foreground pixel.
+        Compute the exponential weights only for background pixels.
+
+        Foreground errors use the smaller of the original error and the filtered error.
+        Apply the 7x7 filter inside the foreground bounding box expanded by four pixels.
+        Only background pixels within three rows and columns of a foreground pixel can affect the filtered result.
+        Find their nearest foreground pixels locally with `_copy_from_nearest_foreground`.
+
+        Preserve the reference implementation's row-major order for both sums.
+
+        Returns:
+            float: Weighted F-measure score.
+        """
+        bg = ~gt
+        dist = cv2.distanceTransform(bg.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+        ew_bg = np.abs(pred[bg]) * self._background_weights(dist[bg])
+
+        # Compute foreground errors within the expanded bounding box.
+        rows = np.flatnonzero(gt.any(axis=1))
+        cols = np.flatnonzero(gt.any(axis=0))
+        y0, y1 = max(rows[0] - 4, 0), rows[-1] + 5
+        x0, x1 = max(cols[0] - 4, 0), cols[-1] + 5
+        gt_roi = gt[y0:y1, x0:x1]
+        E_roi = np.abs(pred[y0:y1, x0:x1] - gt_roi)
+        Et_roi = self._copy_from_nearest_foreground(E_roi, gt_roi, dist[y0:y1, x0:x1])
         K = self.matlab_style_gauss2D((7, 7), sigma=5)
-        EA = convolve(Et, weights=K, mode="constant", cval=0)
-        # MIN_E_EA = E;
-        # MIN_E_EA(GT & EA<E) = EA(GT & EA<E);
-        MIN_E_EA = np.where(gt & (EA < E), EA, E)
+        # The expanded margin keeps zero padding outside the filter radius of foreground pixels.
+        # Where the crop reaches the image boundary, the reference also pads with zeros.
+        # OpenCV's float32 rounding can change the final score relative to SciPy.
+        if Et_roi.dtype == np.float32:
+            EA_roi = convolve(Et_roi, weights=K, mode="constant", cval=0)
+        else:
+            EA_roi = cv2.filter2D(Et_roi, -1, K, borderType=cv2.BORDER_CONSTANT)
+        e_fg = E_roi[gt_roi]
+        ea_fg = EA_roi[gt_roi]
+        # Match the float64 promotion caused by multiplying by `B(GT)` in the reference.
+        ew_fg = np.where(ea_fg < e_fg, ea_fg, e_fg).astype(np.float64)
 
-        # %Pixel importance
-        # B = ones(size(GT));
-        # B(~GT) = 2-1*exp(log(1-0.5)/5.*Dst(~GT));
-        # Ew = MIN_E_EA.*B;
-        B = np.where(gt == 0, 2 - np.exp(np.log(0.5) / 5 * Dst), np.ones_like(gt))
-        Ew = MIN_E_EA * B
-
-        # TPw = sum(dGT(:)) - sum(sum(Ew(GT)));
-        # FPw = sum(sum(Ew(~GT)));
-        TPw = np.sum(gt) - np.sum(Ew[gt == 1])
-        FPw = np.sum(Ew[gt == 0])
-
-        # R = 1- mean2(Ew(GT)); %Weighed Recall
-        # P = TPw./(eps+TPw+FPw); %Weighted Precision
-        # 注意这里使用mask索引矩阵的时候不可使用Ew[gt]，这实际上仅在索引Ew的0维度
-        R = 1 - np.mean(Ew[gt == 1])
+        TPw = np.sum(gt) - np.sum(ew_fg)
+        FPw = np.sum(ew_bg)
+        R = 1 - np.mean(ew_fg)
         P = TPw / (TPw + FPw + EPS)
-
-        # % Q = (1+Beta^2)*(R*P)./(eps+R+(Beta.*P));
         Q = (1 + self.beta) * R * P / (R + self.beta * P + EPS)
-
         return Q
 
     def matlab_style_gauss2D(self, shape: tuple = (7, 7), sigma: int = 5) -> np.ndarray:

@@ -212,3 +212,20 @@ def get_adaptive_threshold(matrix: np.ndarray, max_value: float = 1) -> float:
         float: `min(2 * matrix.mean(), max_value)`
     """
     return min(2 * matrix.mean(), max_value)
+
+
+def get_fg_bg_histograms(pred: np.ndarray, gt: np.ndarray) -> tuple:
+    """Count the pixels of `pred` at each of the 256 gray levels, separately within the foreground and background of `gt`.
+
+    The joint index `pred * 2 + gt` assigns even bins to background pixels and odd bins to foreground pixels.
+    One call to `np.bincount` computes both histograms without separate boolean indexing.
+
+    Args:
+        pred (np.ndarray): uint8 prediction with values in [0, 255].
+        gt (np.ndarray): boolean ground truth with the same shape as `pred`.
+
+    Returns:
+        tuple: (fg_hist, bg_hist), int64 arrays of length 256, where index `i` holds the number of pixels whose value is `i`.
+    """
+    joint_hist = np.bincount((pred.astype(np.intp) * 2 + gt).ravel(), minlength=512).reshape(256, 2)
+    return joint_hist[:, 1], joint_hist[:, 0]

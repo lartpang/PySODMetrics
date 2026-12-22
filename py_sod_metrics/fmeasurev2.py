@@ -3,7 +3,7 @@ from typing import Dict, Optional
 
 import numpy as np
 
-from .utils import TYPE, get_adaptive_threshold, validate_and_normalize_input
+from .utils import TYPE, get_adaptive_threshold, get_fg_bg_histograms, validate_and_normalize_input
 
 
 class _BaseHandler:
@@ -344,9 +344,7 @@ class FmeasureV2:
         """
         # 1. 获取预测结果在真值前背景区域中的直方图
         pred = (pred * 255).astype(np.uint8)
-        bins = np.linspace(0, 256, 257)
-        tp_hist, _ = np.histogram(pred[gt], bins=bins)  # 最后一个bin为[255, 256]
-        fp_hist, _ = np.histogram(pred[~gt], bins=bins)
+        tp_hist, fp_hist = get_fg_bg_histograms(pred, gt)
 
         # 2. 使用累积直方图（Cumulative Histogram）获得对应真值前背景中大于不同阈值的像素数量
         # 这里使用累加（cumsum）就是为了一次性得出 >=不同阈值 的像素数量, 这里仅计算了前景区域

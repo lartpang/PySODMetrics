@@ -527,3 +527,4 @@ For more examples, see the `examples folder <https://github.com/lartpang/PySODMe
 
 - ``metric_recorder.py`` - Metric recorder examples
 - ``test_metrics.py`` - Regression tests against the bundled reference values
+- ``test_equivalence.py`` - Bitwise equivalence tests between the fast implementations and their references, to be run after changing the versions of OpenCV, SciPy or NumPy
